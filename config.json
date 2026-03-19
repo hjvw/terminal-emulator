@@ -1,0 +1,10 @@
+{
+    "font_size": 20,
+    "font_path": "font.ttf",
+    "window_width": 1000,
+    "window_height": 700,
+    "bg_color": [10, 10, 12, 255],
+    "text_color": [220, 220, 220, 255],
+    "cursor_color": [80, 140, 255, 255]
+    
+}
