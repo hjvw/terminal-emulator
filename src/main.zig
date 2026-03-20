@@ -1,9 +1,14 @@
 const std = @import("std");
 const rl = @import("raylib");
 const posix = std.posix;
-const linux = std.os.linux;
+const c = @cImport({
+    @cInclude("stdlib.h");
+    @cInclude("fcntl.h");
+    @cInclude("termios.h");
+    @cInclude("sys/ioctl.h");
+});
 
-const TIOCSWINSZ = 0x5414;
+const TIOCSWINSZ = if (@import("builtin").os.tag == .macos) 1074295912 else 0x5414;
 
 const COLOR_WHITE = rl.Color{ .r = 220, .g = 220, .b = 220, .a = 255 };
 const COLOR_RED = rl.Color{ .r = 255, .g = 85, .b = 85, .a = 255 };
@@ -85,13 +90,15 @@ const TerminalInstance = struct {
         const self = try alloc.create(TerminalInstance);
         const master_fd = try posix.open("/dev/ptmx", .{ .ACCMODE = .RDWR, .NOCTTY = true }, 0);
 
-        var unlock: c_int = 0;
-        _ = linux.ioctl(master_fd, 0x40045431, @intFromPtr(&unlock));
-        var pty_num: c_int = 0;
-        _ = linux.ioctl(master_fd, 0x80045430, @intFromPtr(&pty_num));
+        // Grant and unlock
+        _ = c.grantpt(master_fd);
+        _ = c.unlockpt(master_fd);
 
-        const slave_name = try std.fmt.allocPrint(alloc, "/dev/pts/{d}", .{pty_num});
-        defer alloc.free(slave_name);
+        const slave_name_ptr = c.ptsname(master_fd);
+        if (slave_name_ptr == null) {
+            return error.PtsNameFailed;
+        }
+        const slave_name = std.mem.span(slave_name_ptr);
 
         const pid = try posix.fork();
         if (pid == 0) {
@@ -101,11 +108,15 @@ const TerminalInstance = struct {
             try posix.dup2(slave_fd, 1);
             try posix.dup2(slave_fd, 2);
 
+            posix.close(master_fd);
+            posix.close(slave_fd);
+
             const env = [_:null]?[*:0]u8{ @as([*:0]u8, @constCast("TERM=xterm-256color")), @as([*:0]u8, @constCast("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")), @as([*:0]u8, @constCast("PS1=\x1b[32m\x1b[0m\x1b[34m\\w\x1b[0m\\$ ")), @as([*:0]u8, @constCast("PROMPT_COMMAND=")), null };
 
             const args = [_:null]?[*:0]u8{ @as([*:0]u8, @constCast("/bin/bash")), @as([*:0]u8, @constCast("--norc")), @as([*:0]u8, @constCast("-i")), null };
 
-            _ = linux.execve("/bin/bash", &args, &env);
+            const exec_err = posix.execveZ("/bin/bash", &args, &env);
+            std.debug.print("execve failed: {}\n", .{exec_err});
             posix.exit(1);
         }
 
@@ -149,7 +160,7 @@ const TerminalInstance = struct {
         self.cols = new_cols;
 
         const ws = extern struct { r: u16, c: u16, x: u16, y: u16 }{ .r = @intCast(self.rows), .c = @intCast(self.cols), .x = 0, .y = 0 };
-        _ = linux.ioctl(self.fd_master, TIOCSWINSZ, @intFromPtr(&ws));
+        _ = c.ioctl(self.fd_master, TIOCSWINSZ, @intFromPtr(&ws));
     }
 
     fn processChar(self: *TerminalInstance, char: u8) void {
@@ -307,16 +318,20 @@ pub fn main() !void {
 
     rl.initWindow(global_config.window_width, global_config.window_height, "terminal");
     defer rl.closeWindow();
+
+    // Default font init should be without try if it's not a zig error in the bindings
     var terminal_font = try rl.getFontDefault();
 
     if (global_config.font_path.len > 0) {
         const path_z = try allocator.dupeZ(u8, global_config.font_path);
         defer allocator.free(path_z);
 
-        if (rl.loadFont(path_z)) |f| {
+        // Load font using default parameters for Raylib (often safer on Metal)
+        if (rl.loadFontEx(path_z, global_config.font_size, null)) |f| {
             terminal_font = f;
-        } else |err| {
-            std.debug.print("ERROR: FONT not loaded: {s}.\n", .{@errorName(err)});
+            rl.setTextureFilter(terminal_font.texture, rl.TextureFilter.bilinear);
+        } else |_| {
+            std.debug.print("ERROR: FONT not loaded from {s}.\n", .{path_z});
         }
     }
     rl.setTargetFPS(60);
@@ -470,12 +485,12 @@ pub fn main() !void {
         if (rl.isKeyPressed(.enter)) {
             _ = posix.write(term.fd_master, "\r") catch 0;
         } else if (!is_ctrl) {
-            var c = rl.getCharPressed();
-            if (c > 0) term.is_typing = true;
-            while (c > 0) {
-                const b = [_]u8{@intCast(c)};
+            var ch = rl.getCharPressed();
+            if (ch > 0) term.is_typing = true;
+            while (ch > 0) {
+                const b = [_]u8{@intCast(ch)};
                 _ = posix.write(term.fd_master, &b) catch 0;
-                c = rl.getCharPressed();
+                ch = rl.getCharPressed();
             }
         }
 
@@ -541,7 +556,7 @@ pub fn main() !void {
                 }
 
                 if (cell.char >= 32) {
-                    var b = [1:0]u8{cell.char};
+                    var b = [2:0]u8{ cell.char, 0 };
                     rl.drawTextEx(terminal_font, &b, .{ .x = @floatFromInt(tx), .y = @floatFromInt(ty) }, @floatFromInt(global_config.font_size), 1, cell.color);
                 }
             }

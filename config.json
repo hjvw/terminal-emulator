@@ -1,6 +1,6 @@
 {
     "font_size": 20,
-    "font_path": "font.ttf",
+    "font_path": "",
     "window_width": 1000,
     "window_height": 700,
     "bg_color": [10, 10, 12, 255],
