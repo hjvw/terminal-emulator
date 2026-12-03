@@ -1,3 +1,4 @@
+# IN PROGRESS
 # terminal-emulator
 
 A lightweight Linux terminal emulator written in Zig and rendered with Raylib.
